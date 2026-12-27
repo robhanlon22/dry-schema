@@ -54,6 +54,36 @@ RSpec.describe "Params / Macros / array" do
     expect(result.to_h).to eq(rows: [2])
   end
 
+  it "coerces string keys at the declared array depth" do
+    item = Dry::Schema.Params { required(:id).filled(:integer) }
+    schema = Dry::Schema.Params do
+      config.validate_keys = true
+      required(:rows).array { array(:hash, item) }
+    end
+
+    result = schema.("rows" => [[{"id" => "2"}]])
+    expect(result).to be_success
+    expect(result.to_h).to eq(rows: [[{id: 2}]])
+
+    result = schema.("rows" => [[], [{"id" => "bad"}]])
+    expect(result.to_h).to eq(rows: [[], [{id: "bad"}]])
+    expect(result.errors.to_h).to eq(rows: {1 => {0 => {id: ["must be an integer"]}}})
+  end
+
+  it "uses the keys and constraints of typed hash members in a sum" do
+    member = Types::String.enum("foo") | Types::Hash.schema(bar: Types::String.enum("baz"))
+    schema = Dry::Schema.Params do
+      config.validate_keys = true
+      required(:items).array(member)
+    end
+
+    result = schema.(items: ["foo", {"bar" => "baz"}])
+    expect(result).to be_success
+    expect(result[:items]).to eq(["foo", {bar: "baz"}])
+    expect(schema.(items: [{bar: "other"}]).errors.to_h).to eq(items: {0 => {bar: ["must be one of: baz"]}})
+    expect(schema.(items: [{extra: "baz"}]).errors.to_h).to eq(items: {0 => {extra: ["is not allowed"]}})
+  end
+
   it "reports a shape error when a scalar member is passed to a nested schema or each" do
     item = Dry::Schema.Params { required(:id).filled(:integer) }
     schema = Dry::Schema.Params do
