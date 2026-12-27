@@ -14,7 +14,7 @@ module Dry
           container = schema_dsl.types.fetch(name)
           array = array_branch(container)
           previous = member_type(array)
-          member = member_macro(previous || Types::Any.meta(default: true))
+          member = scoped_value(previous || Types::Any.meta(default: true))
           define_member(member, *args, **opts, &block)
           trace << member
 
@@ -59,15 +59,6 @@ module Dry
           else
             member.value(*args, **opts, &block)
           end
-        end
-
-        # A member uses the same key name as the container. Give it a separate
-        # type slot so nested declarations cannot overwrite the array type.
-        def member_macro(member)
-          scope = schema_dsl.new(
-            path: path, steps: schema_dsl.steps, macros: schema_dsl.macros, types: {name => member}
-          )
-          Value.new(schema_dsl: scope, name: name, compiler: scope.compiler)
         end
 
         def array_branch(type)

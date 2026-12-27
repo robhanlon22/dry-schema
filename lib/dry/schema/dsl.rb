@@ -378,9 +378,21 @@ module Dry
       end
 
       # @api private
-      def merge_types(op_class, lhs, rhs)
-        types_merger.(op_class, lhs, rhs)
+      def compose_types(operation, left, right)
+        return left if left == right
+
+        if operation.is_a?(::Dry::Logic::Operations::Or)
+          rules = operation.rules.map { |rule| compiler.visit(rule.to_ast) }
+          TypesMerger::Alternatives.new(left, right, rules: rules)
+        elsif left.is_a?(TypesMerger::Projection) || right.is_a?(TypesMerger::Projection)
+          TypesMerger::Conjunction.new(left, right)
+        else
+          TypesMerger::ValueMerger.new(types_merger, operation.class, left, right).call
+        end
       end
+
+      # @api private
+      def schema_alternatives? = !!@schema_alternatives
 
       protected
 
@@ -473,7 +485,9 @@ module Dry
       #
       # @api private
       def key_spec(name, type)
-        levels = Hash.new { |hash, depth| hash[depth] = {} }
+        levels = Hash.new do |hash, depth|
+          hash[depth] = Hash.new { |keys, key| keys[key] = [] }
+        end
         alternatives = type.is_a?(::Array) ? type : [type]
         alternatives.each { |branch| collect_keys(branch, levels, 0) }
         return name if levels.empty?
@@ -490,12 +504,13 @@ module Dry
       # at one depth and an array of hashes at another. Only combine keys
       # declared at the same depth, before key coercion discards unknown keys.
       def collect_keys(type, levels, depth)
+        @schema_alternatives ||= type.is_a?(TypesMerger::Alternatives)
         if type.is_a?(::Dry::Types::Composition)
           collect_keys(type.left, levels, depth)
           collect_keys(type.right, levels, depth)
         elsif type.respond_to?(:name_key_map)
           keys = levels[depth]
-          type.name_key_map.each { |name, key| (keys[name] ||= []) << key.type }
+          type.name_key_map.each { |name, key| keys[name] << key.type }
         elsif type.respond_to?(:type)
           collect_keys(type.type, levels, depth)
         elsif type.respond_to?(:member)

@@ -212,6 +212,15 @@ module Dry
 
         private
 
+        # A block or array member uses the enclosing key's name. Give it a
+        # separate type slot so sibling declarations cannot overwrite it.
+        def scoped_value(type, chain: true)
+          scope = schema_dsl.new(
+            path: path, steps: schema_dsl.steps, macros: schema_dsl.macros, types: {name => type}
+          )
+          Value.new(schema_dsl: scope, name: name, compiler: scope.compiler, chain: chain)
+        end
+
         # Read the member from the underlying array. A decorator can reapply
         # the array's constraint or constructor to the result of #member.
         def array_member_type(array)
