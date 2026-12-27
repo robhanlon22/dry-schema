@@ -214,6 +214,20 @@ RSpec.describe Dry::Schema::Messages::I18n do
       end
 
       context "with meta-data" do
+        it "joins translated text without printing the metadata of each alternative" do
+          schema = Dry::Schema.define do
+            config.messages.backend = :i18n
+            required(:quantity) { int? | str? | bool? }
+          end
+          store_errors(rules: {quantity: {
+            int?: {text: "an integer", code: 101}, str?: {text: "a string", code: 102}, bool?: "a boolean"
+          }})
+
+          errors = schema.(quantity: {}).errors(locale: :en)
+          expect(errors.to_h).to eq(quantity: ["an integer or a string or a boolean"])
+          expect(errors.first.left.first.to_a.map(&:meta)).to eq([{code: 101}, {code: 102}])
+        end
+
         it "uses a scalar translation even if the fallback locale has a text subkey" do
           store_errors(stock: {text: "out of stock", code: 123})
           I18n.backend.store_translations(:pl, dry_schema: {errors: {stock: "brak na stanie"}})
