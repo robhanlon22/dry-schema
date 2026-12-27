@@ -1,6 +1,37 @@
 # frozen_string_literal: true
 
 RSpec.describe Dry::Schema, "#key_map" do
+  it "uses the keys declared for objects, lists and grids at their respective depths" do
+    object = Types::Hash.schema(id: Types::Integer)
+    list = Types::Array.of(Types::Hash.schema(name: Types::String))
+    grid = Types::Array.of(Types::Array.of(Types::Hash.schema(ref: Types::Integer)))
+    schema = Dry::Schema.Params { required(:data).type(object | list | grid) }
+    values = {"id" => 1, "name" => "value", "ref" => 2}
+
+    expect(schema.key_map.write("data" => values)).to eq(data: {id: 1})
+    expect(schema.key_map.write("data" => [values])).to eq(data: [{name: "value"}])
+    expect(schema.key_map.write("data" => [[values]])).to eq(data: [[{ref: 2}]])
+  end
+
+  it "recognizes nested keys from either side of a composition before value coercion" do
+    left, right = %i[foo bar].map do |key|
+      Dry::Schema.define do
+        required(:type).filled(:string, eql?: key.to_s)
+        required(:options).hash { required(key).filled(:string) }
+      end
+    end
+    schema = Dry::Schema.define do
+      config.validate_keys = true
+      required(:strategy).schema(left | right)
+    end
+
+    expect(schema.(strategy: {type: "foo", options: {foo: "ok"}})).to be_success
+    second = {strategy: {type: "bar", options: {bar: "ok"}}}
+    expect(schema.key_map.write(second)).to eq(second)
+    unknown = schema.(strategy: {type: "foo", options: {foo: "ok", extra: "no"}})
+    expect(unknown.errors.to_h).to eq(strategy: {options: {extra: ["is not allowed"]}})
+  end
+
   it "coerces and checks keys at each hash depth admitted by an alternative" do
     object = Dry::Schema.Params { required(:item).hash { required(:id).filled(:integer) } }
     list = Dry::Schema.Params { required(:item).array(:hash) { required(:name).filled(:string) } }

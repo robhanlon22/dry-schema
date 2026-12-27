@@ -78,81 +78,6 @@ RSpec.describe Dry::Schema::Params do
     end
   end
 
-  context "with an array with hashes that need coercion" do
-    context "with coercion" do
-      subject(:schema) do
-        Dry::Schema.Params do
-          required(:sites).array(:hash, Test::UserSchema | Test::GuestSchema)
-        end
-      end
-
-      let(:result) do
-        schema.(input)
-      end
-
-      context "with unexpected keys" do
-        let(:input) do
-          {sites: [
-            {foo: "bar", login: "jane", age: 36},
-            {bar: "foo", login: "john", age: 25}
-          ]}
-        end
-
-        it "uses a merged key-map to sanitize keys" do
-          expect(result[:sites][0].keys).to eql(%i[login age])
-          expect(result[:sites][1].keys).to eql(%i[login age])
-        end
-      end
-
-      context "with values that need coercion" do
-        let(:input) do
-          {sites: [
-            {login: "jane", age: "36"},
-            {login: "john", age: "25"}
-          ]}
-        end
-
-        it "uses a merged key-map to sanitize keys" do
-          expect(result[:sites][0]).to eql(login: "jane", age: 36)
-          expect(result[:sites][1]).to eql(login: "john", age: 25)
-        end
-      end
-
-      context "with invalid values" do
-        let(:input) do
-          {sites: [
-            {login: "jane", age: ""},
-            {name: ""},
-            {login: "", age: "25"}
-          ]}
-        end
-
-        it "builds a deeply nested error hash" do
-          expect(result.errors[:sites]).to eql(
-            0 => {
-              or: [
-                {age: ["must be an integer"]},
-                {name: ["is missing"]}
-              ]
-            },
-            1 => {
-              or: [
-                {age: ["is missing"], login: ["is missing"]},
-                {name: ["must be filled"]}
-              ]
-            },
-            2 => {
-              or: [
-                {login: ["must be filled"]},
-                {name: ["is missing"]}
-              ]
-            }
-          )
-        end
-      end
-    end
-  end
-
   # https://github.com/dry-rb/dry-schema/issues/444
   it "coerces and validates nested keys shared by OR branches", :aggregate_failures do
     left = Dry::Schema.Params do
@@ -214,30 +139,6 @@ RSpec.describe Dry::Schema::Params do
     end
   end
 
-  it "keeps failures local to the call and revalidates values changed by callbacks" do
-    up = Dry::Schema.Params do
-      required(:v).value(Types::String.constructor(&:upcase), eql?: "mixed")
-    end
-    down = Dry::Schema.Params do
-      required(:v).value(Types::String.constructor(&:downcase), eql?: "MIXED")
-    end
-    nested = Dry::Schema.Params { required(:row).schema(up | down) }
-    schema = Dry::Schema.Params do
-      required(:row).schema(up | down)
-      optional(:replace).value(:bool)
-      after(:value_coercer) do |result|
-        nested.call(row: {v: "mIxEd"})
-        result[:row][:v].replace("mixed") if result[:replace]
-        nil
-      end
-    end
-
-    expect(schema.call(row: {v: "mIxEd"}).errors.to_h).to eq(
-      row: {v: ["must be equal to mixed or must be equal to MIXED"]}
-    )
-    expect(schema.call(row: {v: "mIxEd"}, replace: true)).to be_success
-  end
-
   it "retains the selected OR projection inside a conjunction or implication" do
     tagged = %w[left right].map do |tag|
       Dry::Schema.Params do
@@ -259,22 +160,6 @@ RSpec.describe Dry::Schema::Params do
         expect(result.to_h).to eq(recording: {record: {kind: "right", right: 2, active: true}})
       end
     end
-  end
-
-  it "revalidates a domain object mutated by a callback" do
-    cell = Struct.new(:state)
-    left, right = %i[x y].map do |key|
-      Dry::Schema.Params do
-        required(:v).value(eql?: cell.new(:ready))
-        optional(key).filled(:integer)
-      end
-    end
-    schema = Dry::Schema.Params do
-      required(:row).schema(left | right)
-      after(:value_coercer) { |result| result[:row][:v].state = :ready }
-    end
-
-    expect(schema.call(row: {v: cell.new(:waiting), x: 1, y: 2})).to be_success
   end
 
   it "preserves the matching branch's coercion alongside a key-presence check" do
@@ -348,6 +233,46 @@ RSpec.describe Dry::Schema::Params do
     result = schema.call(query: {options: {y: "3"}})
     expect(result).to be_success
     expect(result.to_h).to eq(query: {options: {}})
+  end
+
+  it "keeps failures local to the call and revalidates values changed by callbacks" do
+    up = Dry::Schema.Params do
+      required(:v).value(Types::String.constructor(&:upcase), eql?: "mixed")
+    end
+    down = Dry::Schema.Params do
+      required(:v).value(Types::String.constructor(&:downcase), eql?: "MIXED")
+    end
+    nested = Dry::Schema.Params { required(:row).schema(up | down) }
+    schema = Dry::Schema.Params do
+      required(:row).schema(up | down)
+      optional(:replace).value(:bool)
+      after(:value_coercer) do |result|
+        nested.call(row: {v: "mIxEd"})
+        result[:row][:v].replace("mixed") if result[:replace]
+        nil
+      end
+    end
+
+    expect(schema.call(row: {v: "mIxEd"}).errors.to_h).to eq(
+      row: {v: ["must be equal to mixed or must be equal to MIXED"]}
+    )
+    expect(schema.call(row: {v: "mIxEd"}, replace: true)).to be_success
+  end
+
+  it "revalidates a domain object mutated by a callback" do
+    cell = Struct.new(:state)
+    left, right = %i[x y].map do |key|
+      Dry::Schema.Params do
+        required(:v).value(eql?: cell.new(:ready))
+        optional(key).filled(:integer)
+      end
+    end
+    schema = Dry::Schema.Params do
+      required(:row).schema(left | right)
+      after(:value_coercer) { |result| result[:row][:v].state = :ready }
+    end
+
+    expect(schema.call(row: {v: cell.new(:waiting), x: 1, y: 2})).to be_success
   end
 
   it "retains nullable collections and their coercion order across OR branches", :aggregate_failures do

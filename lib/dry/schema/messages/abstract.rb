@@ -113,11 +113,6 @@ module Dry
           key?(key, options)
         end
 
-        # @api private
-        def metadata(key, options)
-          get(key, options)[:meta]
-        end
-
         # Retrieve an array of looked up paths
         #
         # @param [Symbol] predicate
@@ -173,6 +168,11 @@ module Dry
         # @api private
         def default_locale
           config.default_locale
+        end
+
+        # @api private
+        def metadata(key, options)
+          get(key, options)[:meta]
         end
 
         # @api private

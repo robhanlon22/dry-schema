@@ -63,15 +63,6 @@ RSpec.describe Dry::Schema, "unexpected keys" do
     expect(result.errors.map(&:input)).to eql([input, input])
   end
 
-  it "treats percent signs in unexpected keys as literal text" do
-    result = schema.("sales%{tax}" => 5, "rate%" => 1)
-
-    expect(result.errors(full: true).to_h).to include(
-      "sales%{tax}": ["sales%{tax} is not allowed"],
-      "rate%": ["rate% is not allowed"]
-    )
-  end
-
   it "reports correct index for arrays with more than 10 elements" do
     roles = (0..20).map { |i| {name: "role-#{i}", expires_at: Date.today} }
     roles[17][:foo] = "unexpected"
@@ -101,6 +92,15 @@ RSpec.describe Dry::Schema, "unexpected keys" do
     }
 
     expect(schema.(input)).to be_failure
+  end
+
+  it "treats percent signs in unexpected keys as literal text" do
+    result = schema.("sales%{tax}" => 5, "rate%" => 1)
+
+    expect(result.errors(full: true).to_h).to include(
+      "sales%{tax}": ["sales%{tax} is not allowed"],
+      "rate%": ["rate% is not allowed"]
+    )
   end
 
   it "supports meta tags" do
