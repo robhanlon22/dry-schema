@@ -152,6 +152,12 @@ module Dry
 
         # @api private
         def visit_implication(node, opts = EMPTY_HASH)
+          # The items keyword already applies only to arrays.
+          left, right = node
+          if left[0] == :predicate && left[1][0] == :array? && right[0] == :each
+            return visit(right, opts)
+          end
+
           node.each do |el|
             visit(el, **opts, required: false)
           end
@@ -185,6 +191,7 @@ module Dry
         # @api private
         def visit_predicate(node, opts = EMPTY_HASH)
           name, rest = node
+          return if name == :type? && rest[0][1] == ::Object
 
           if name.equal?(:key?)
             handle_key_predicate(rest)

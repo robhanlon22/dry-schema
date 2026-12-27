@@ -18,6 +18,123 @@ RSpec.describe "Params / Macros / array" do
     end
   end
 
+  it "coerces nested member declarations at the correct array depth" do
+    schema = Dry::Schema.Params do
+      required(:rows).array do
+        filled(:array).each { maybe(:integer) }
+      end
+    end
+
+    result = schema.call("rows" => [["1", ""], ["2"]])
+
+    expect(result).to be_success
+    expect(result.to_h).to eq(rows: [[1, nil], [2]])
+    expect(schema.call(rows: [["bad"]]).errors.to_h).to eq(rows: {0 => {0 => ["must be an integer"]}})
+  end
+
+  it "preserves a nullable array's metadata and coercion when typing its members" do
+    numbers = Types::Params::Array.meta(label: "numbers")
+    schema = Dry::Schema.Params do
+      required(:rows).maybe(numbers) { each { filled(:integer) } }
+    end
+
+    expect(schema.types[:rows].meta).to include(label: "numbers")
+    expect(schema.(rows: "").to_h).to eq(rows: nil)
+    expect(schema.(rows: ["2"]).to_h).to eq(rows: [2])
+  end
+
+  it "infers an array from each when only its member has a declared type" do
+    schema = Dry::Schema.Params do
+      required(:rows).value(:array?).each { filled(:integer) }
+    end
+
+    result = schema.(rows: ["2"])
+
+    expect(result).to be_success
+    expect(result.to_h).to eq(rows: [2])
+  end
+
+  it "reports a shape error when a scalar member is passed to a nested schema or each" do
+    item = Dry::Schema.Params { required(:id).filled(:integer) }
+    schema = Dry::Schema.Params do
+      required(:maps).array(:integer) { value(item) }
+      required(:lists).array(:integer) { each { filled(:integer) } }
+    end
+
+    result = schema.call(maps: ["1"], lists: ["2"])
+
+    expect(result.to_h).to eq(maps: [1], lists: [2])
+    expect(result.errors.to_h).to eq(maps: {0 => ["must be a hash"]}, lists: {0 => ["must be an array"]})
+  end
+
+  it "applies each only to the array alternative of a sum" do
+    type = Types::Params::Nil | Types::Params::Array
+    schema = Dry::Schema.Params { required(:rows).value(type).each { filled(:integer) } }
+
+    expect(schema.call(rows: "").to_h).to eq(rows: nil)
+    expect(schema.call(rows: nil)).to be_success
+    expect(schema.call(rows: ["2"]).to_h).to eq(rows: [2])
+    expect(schema.call(rows: "invalid")).to be_failure
+  end
+
+  it "does not iterate malformed rows when each has no preceding array predicate" do
+    schema = Dry::Schema.Params do
+      required(:rows).array { each { filled(:integer) } }
+    end
+
+    result = schema.(rows: [["2"], nil, "bad"])
+    expect(result.to_h).to eq(rows: [[2], nil, "bad"])
+    expect(result.errors.to_h).to eq(rows: {1 => ["must be an array"], 2 => ["must be an array"]})
+  end
+
+  it "checks the shape of external schema members before applying their rules" do
+    item = Dry::Schema.Params { required(:id).filled(:integer) }
+    schema = Dry::Schema.Params do
+      required(:rows).array(item)
+      required(:maybe_rows).maybe(:array).each(item)
+    end
+
+    result = schema.(rows: [{"id" => "3"}, []], maybe_rows: nil)
+
+    expect(result.to_h).to eq(rows: [{id: 3}, []], maybe_rows: nil)
+    expect(result.errors.to_h).to eq(rows: {1 => ["must be a hash"]})
+    expect(schema.(rows: [], maybe_rows: [{"id" => "4"}])[:maybe_rows]).to eq([{id: 4}])
+  end
+
+  it "preserves the order of nullable types with array constructors" do
+    array = Types::Array.constructor { |values| values.is_a?(String) ? values.split(",") : values }
+    schema = Dry::Schema.Params do
+      required(:rows).value(array | Types::Params::Nil).each(:integer)
+      required(:other).value(Types::Params::Nil | array).each(:integer)
+    end
+
+    expect(schema.(rows: "", other: "").to_h).to eq(rows: [], other: nil)
+    expect(schema.(rows: "2,3", other: "4").to_h).to eq(rows: [2, 3], other: [4])
+  end
+
+  it "uses an explicit constructor for each element" do
+    lowercase = Types::String.constructor(&:downcase)
+    schema = Dry::Schema.Params do
+      required(:names).filled(:array).each(lowercase, min_size?: 2)
+    end
+
+    result = schema.(names: %w[ABC D])
+    expect(result.to_h).to eq(names: %w[abc d])
+    expect(result.errors.to_h).to eq(names: {1 => ["size cannot be less than 2"]})
+  end
+
+  it "applies constructors without inferred predicates to array members" do
+    stringify = Types::Any.constructor(&:to_s)
+    schema = Dry::Schema.Params do
+      required(:rows).array(stringify)
+      required(:ids).array { filled(stringify) }
+    end
+
+    result = schema.(rows: [1, nil], ids: [2, nil])
+    expect(result.to_h).to eq(rows: ["1", ""], ids: ["2", ""])
+    expect(result.errors.to_h).to eq(ids: {1 => ["must be filled"]})
+  end
+
   context "when inherited" do
     subject(:schema) do
       Dry::Schema.Params(parent: parent) do
