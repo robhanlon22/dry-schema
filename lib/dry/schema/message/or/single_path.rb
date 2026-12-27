@@ -38,7 +38,7 @@ module Dry
           #
           # @api public
           def dump
-            @dump ||= to_a.map(&:text).join(" #{messages[:or]} ")
+            @dump ||= to_a.map(&:text).uniq.join(" #{messages[:or]} ")
           end
           alias_method :text, :dump
           alias_method :to_s, :dump
