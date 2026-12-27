@@ -38,6 +38,8 @@ module Dry
               type(updated_type)
             elsif maybe_type?(current_type)
               type(updated_type.optional)
+            else
+              trace << hash?
             end
           end
 
@@ -45,7 +47,7 @@ module Dry
 
           if (type_rule = opts[:type_rule])
             trace.append(type_rule).evaluate(*predicates, **trace_opts)
-            trace.append(new(chain: false).instance_exec(&)) if block_given?
+            trace.append(evaluate_block(&)) if block_given?
           else
             trace.evaluate(*predicates, **trace_opts)
 
@@ -54,15 +56,18 @@ module Dry
             elsif type_spec.is_a?(::Dry::Types::Type) && hash_type?(type_spec)
               hash(type_spec)
             elsif block_given?
-              trace.append(new(chain: false).instance_exec(&))
+              trace.append(evaluate_block(&))
             end
           end
 
-          if trace.captures.empty?
+          if trace.captures.empty? && type_spec
+            # Any can carry a constructor without inferring a type predicate.
+            trace << trace.type?(::Object)
+          elsif trace.captures.empty?
             raise ArgumentError, "wrong number of arguments (given 0, expected at least 1)"
           end
 
-          each(type_spec.type.member) if type_spec.respond_to?(:member)
+          each(array_member_type(type_spec)) if type_spec.respond_to?(:member)
 
           self
         end
@@ -86,20 +91,6 @@ module Dry
         end
 
         # @api private
-        def build_array_type(array_type, member)
-          if array_type.respond_to?(:of)
-            array_type.of(member)
-          else
-            raise ArgumentError, <<~ERROR.split("\n").join(" ")
-              Cannot define schema for a nominal array type.
-              Array types must be instances of Dry::Types::Array,
-              usually constructed with Types::Constructor(Array) { ... } or
-              Dry::Types['array'].constructor { ... }
-            ERROR
-          end
-        end
-
-        # @api private
         def import_steps(schema)
           schema_dsl.steps.import_callbacks(Path[[*path, name]], schema.steps)
         end
@@ -110,6 +101,12 @@ module Dry
         end
 
         private
+
+        def evaluate_block(&)
+          return new(chain: false).instance_exec(&) unless schema_dsl
+
+          ValueBlock.new(name: name, schema_dsl: schema_dsl, compiler: schema_dsl.compiler).evaluate(&)
+        end
 
         # @api private
         def method_missing(meth, ...)

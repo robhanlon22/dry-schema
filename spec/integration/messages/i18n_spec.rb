@@ -177,6 +177,20 @@ RSpec.describe Dry::Schema::Messages::I18n do
         expect(meta).to eq({})
       end
 
+      it "joins translated text without printing the metadata of each alternative" do
+        schema = Dry::Schema.define do
+          config.messages.backend = :i18n
+          required(:quantity) { int? | str? | bool? }
+        end
+        store_errors(rules: {quantity: {
+          int?: {text: "an integer", code: 101}, str?: {text: "a string", code: 102}, bool?: "a boolean"
+        }})
+
+        errors = schema.(quantity: {}).errors(locale: :en)
+        expect(errors.to_h).to eq(quantity: ["an integer or a string or a boolean"])
+        expect(errors.first.left.first.to_a.map(&:meta)).to eq([{code: 101}, {code: 102}])
+      end
+
       it "can use a proc for a message" do
         store_errors(
           predicate_proc: ->(_path, **opts) { opts[:text] }
@@ -199,7 +213,49 @@ RSpec.describe Dry::Schema::Messages::I18n do
         expect(meta).to eql({code: 123, name: "abc"})
       end
 
+      it "allows a namespaced template to receive interpolation values later" do
+        store_errors(stock: "only %{amount} left")
+        template, = messages.namespaced(:shop)[:stock, path: :quantity]
+
+        expect(template.(amount: 4)).to eql("only 4 left")
+      end
+
+      it "forwards count to translation procs" do
+        store_errors(stock: ->(_path, count:, **) { "only #{count} left" })
+        template, = messages[:stock, path: :quantity, count: 4]
+
+        expect(template.()).to eql("only 4 left")
+      end
+
       context "with meta-data" do
+        it "uses a scalar translation even if the fallback locale has a text subkey" do
+          store_errors(stock: {text: "out of stock", code: 123})
+          I18n.backend.store_translations(:pl, dry_schema: {errors: {stock: "brak na stanie"}})
+
+          template, meta = messages[:stock, path: :quantity, locale: :pl]
+
+          expect(template.()).to eql("brak na stanie")
+          expect(meta).to be_empty
+        end
+
+        it "pluralizes the text without treating the metadata as plural forms" do
+          store_errors(stock: {text: {one: "one item", other: "%{count} items"}, code: 123})
+
+          template, meta = messages[:stock, path: :quantity, count: 2]
+
+          expect(template.()).to eql("2 items")
+          expect(meta).to eql(code: 123)
+        end
+
+        it "selects the text key in the locale supplied when rendering" do
+          store_errors(stock: {text: "out of stock", code: 123})
+          I18n.backend.store_translations(:pl, dry_schema: {errors: {stock: "pozostało %{amount}"}})
+
+          template, = messages[:stock, path: :quantity]
+
+          expect(template.(locale: :pl, amount: 2)).to eql("pozostało 2")
+        end
+
         it "finds the meta-data" do
           store_errors(
             predicate_with_meta: {
@@ -237,6 +293,12 @@ RSpec.describe Dry::Schema::Messages::I18n do
     end
 
     context "with dynamic locale" do
+      it "captures the lookup locale for namespaced templates" do
+        template, = I18n.with_locale(:pl) { messages.namespaced(:user)[:filled?, path: :email] }
+
+        expect(I18n.with_locale(:en) { template.() }).to eql("Hej user! Dawaj ten email no!")
+      end
+
       it "uses current locale in cache key and returns different messages for different locales" do
         template, meta = I18n.with_locale(:en) { messages[:filled?, path: :name] }
         expect(template.()).to eql("must be filled")

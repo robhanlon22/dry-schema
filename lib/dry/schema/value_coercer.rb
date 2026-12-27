@@ -17,6 +17,13 @@ module Dry
 
       # @api private
       def call(input)
+        values = coerce(input)
+        BranchFailures.current&.output(values) || values
+      end
+
+      private
+
+      def coerce(input)
         if input.success?
           type_schema[input.to_h]
         else
@@ -27,10 +34,15 @@ module Dry
 
             value = input[name]
 
-            hash[name] = input.error?(name) ? value : key[value]
+            hash[name] = skip?(input, name) ? value : key[value]
           end
-        end
+        end.tap { |values| BranchFailures.current&.keys&.validate(input, values) }
       end
+
+      def skip?(input, name)
+        input.error?(name) && !BranchFailures.current&.keys&.check?(name, input)
+      end
+      private :skip?
     end
   end
 end

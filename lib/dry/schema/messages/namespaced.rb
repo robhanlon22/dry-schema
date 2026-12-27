@@ -56,6 +56,16 @@ module Dry
         end
 
         # @api private
+        def lookup_root(options)
+          messages.lookup_root(options)
+        end
+
+        # @api private
+        def lookup_key?(key, options)
+          messages.lookup_key?(key, options)
+        end
+
+        # @api private
         def filled_lookup_paths(tokens)
           super(tokens.merge(root: "#{tokens[:root]}.#{namespace}")) + super
         end
@@ -71,6 +81,16 @@ module Dry
         # @api private
         def cache_key(predicate, options)
           messages.cache_key(predicate, options)
+        end
+
+        # @api private
+        def default_locale
+          messages.default_locale
+        end
+
+        # @api private
+        def metadata(key, options)
+          messages.metadata(key, options)
         end
 
         # @api private

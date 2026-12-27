@@ -70,15 +70,9 @@ module Dry
         #
         # @api public
         def value(*args, **opts, &block)
-          if (type_spec_from_opts = opts[:type_spec])
+          extract_type_spec(args) do |*predicates, type_spec:, type_rule:|
             append_macro(Macros::Value) do |macro|
-              macro.call(*args, type_spec: type_spec_from_opts, **opts, &block)
-            end
-          else
-            extract_type_spec(args) do |*predicates, type_spec:, type_rule:|
-              append_macro(Macros::Value) do |macro|
-                macro.call(*predicates, type_spec: type_spec, type_rule: type_rule, **opts, &block)
-              end
+              macro.call(*predicates, type_spec: type_spec, type_rule: type_rule, **opts, &block)
             end
           end
         end
@@ -107,15 +101,25 @@ module Dry
         # @example
         #   required(:name).maybe(:string)
         #
+        # @example with a schema for each array member
+        #   optional(:friends).maybe(:array, FriendSchema)
+        #
         # @see Macros::Key#value
         #
         # @return [Macros::Key]
         #
         # @api public
         def maybe(*args, **opts, &block)
+          member = args.delete_at(1) if args.first.equal?(:array) && args[1].is_a?(Processor)
+
           extract_type_spec(args, nullable: true) do |*predicates, type_spec:, type_rule:|
             append_macro(Macros::Maybe) do |macro|
               macro.call(*predicates, type_spec: type_spec, type_rule: type_rule, **opts, &block)
+
+              if member
+                macro.each(:hash, member)
+                type(resolve_type(schema_dsl.types.fetch(name), true))
+              end
             end
           end
         end
@@ -218,6 +222,36 @@ module Dry
 
         private
 
+        # A block or array member uses the enclosing key's name. Give it a
+        # separate type slot so sibling declarations cannot overwrite it.
+        def scoped_value(type, chain: true)
+          scope = schema_dsl.new(
+            path: path, steps: schema_dsl.steps, macros: schema_dsl.macros, types: {name => type}
+          )
+          Value.new(schema_dsl: scope, name: name, compiler: scope.compiler, chain: chain)
+        end
+
+        # Read the member from the underlying array. A decorator can reapply
+        # the array's constraint or constructor to the result of #member.
+        def array_member_type(array)
+          array = array.type while array.respond_to?(:type)
+          array.member
+        end
+
+        # @api private
+        def build_array_type(array_type, member)
+          if array_type.respond_to?(:of)
+            array_type.of(member)
+          else
+            raise ArgumentError, <<~ERROR.split("\n").join(" ")
+              Cannot define schema for a nominal array type.
+              Array types must be instances of Dry::Types::Array,
+              usually constructed with Types::Constructor(Array) { ... } or
+              Dry::Types['array'].constructor { ... }
+            ERROR
+          end
+        end
+
         # @api private
         def append_macro(macro_type)
           macro = macro_type.new(schema_dsl: schema_dsl, name: name)
@@ -236,7 +270,7 @@ module Dry
         # rubocop: disable Metrics/AbcSize
         # rubocop: disable Metrics/CyclomaticComplexity
         # rubocop: disable Metrics/PerceivedComplexity
-        def extract_type_spec(args, nullable: false, set_type: true)
+        def extract_type_spec(args, nullable: false)
           type_spec = args[0] unless schema_or_predicate?(args[0])
 
           predicates = Array(type_spec ? args[1..] : args)
@@ -245,13 +279,14 @@ module Dry
           if type_spec
             resolved_type = resolve_type(type_spec, nullable)
 
-            if type_spec.is_a?(::Array)
+            case type_spec
+            when ::Array
               type_rule = type_spec.map { |ts| new(chain: false).value(ts) }.reduce(:|)
-            elsif type_spec.is_a?(Dry::Types::Sum) && set_type
+            when Dry::Types::Sum
               type_rule = [type_spec.left, type_spec.right].map { |ts|
                 new(klass: Core, chain: false).value(ts)
               }.reduce(:|)
-            elsif type_spec.is_a?(Dry::Types::Intersection) && set_type
+            when Dry::Types::Intersection
               type_rule = [type_spec.left, type_spec.right].map { |ts|
                 new(klass: Core, chain: false).value(ts)
               }.reduce(:&)
@@ -259,12 +294,10 @@ module Dry
               type_predicates = predicate_inferrer[resolved_type]
 
               predicates.replace(type_predicates + predicates) unless type_predicates.empty?
-
-              return self if predicates.empty?
             end
           end
 
-          type(resolved_type) if set_type && resolved_type
+          type(resolved_type) if resolved_type
 
           if type_rule
             yield(*predicates, type_spec: nil, type_rule: type_rule)

@@ -378,9 +378,21 @@ module Dry
       end
 
       # @api private
-      def merge_types(op_class, lhs, rhs)
-        types_merger.(op_class, lhs, rhs)
+      def compose_types(operation, left, right)
+        return left if left == right
+
+        if operation.is_a?(::Dry::Logic::Operations::Or)
+          rules = operation.rules.map { |rule| compiler.visit(rule.to_ast) }
+          TypesMerger::Alternatives.new(left, right, rules: rules)
+        elsif left.is_a?(TypesMerger::Projection) || right.is_a?(TypesMerger::Projection)
+          TypesMerger::Conjunction.new(left, right)
+        else
+          TypesMerger::ValueMerger.new(types_merger, operation.class, left, right).call
+        end
       end
+
+      # @api private
+      attr_reader :schema_alternatives
 
       protected
 
@@ -405,8 +417,8 @@ module Dry
       # Build a key map from defined types
       #
       # @api protected
-      def key_map(types = self.types)
-        keys = types.map { |key, type| key_spec(key, type) }
+      def key_map(types = self.types, root = nil)
+        keys = types.map { |key, type| key_spec(key, type, root || key) }
         km = KeyMap.new(keys)
 
         if key_map_type
@@ -472,19 +484,43 @@ module Dry
       # TODO: we need a key-map compiler using Types AST
       #
       # @api private
-      def key_spec(name, type)
-        if type.respond_to?(:keys)
-          {name => key_map(type.name_key_map)}
-        elsif type.respond_to?(:member)
-          kv = key_spec(name, type.member)
-          kv.equal?(name) ? name : kv.flatten(1)
-        elsif type.meta[:maybe] && type.respond_to?(:right)
-          key_spec(name, type.right)
-        elsif type.respond_to?(:type)
-          key_spec(name, type.type)
-        else
-          name
+      def key_spec(name, type, root)
+        levels = Hash.new do |hash, depth|
+          hash[depth] = Hash.new { |keys, key| keys[key] = [] }
         end
+        alternatives = type.is_a?(::Array) ? type : [type]
+        alternatives.each { |branch| collect_keys(branch, levels, 0, root) }
+        return name if levels.empty?
+
+        members = levels.transform_values { |types| key_map(types, root) }
+        if members.keys == [0]
+          Key::Hash[name, members: members.fetch(0)]
+        else
+          Key::Array[name, members_by_depth: members]
+        end
+      end
+
+      # A sum can declare different keys under the same name, or use a hash
+      # at one depth and an array of hashes at another. Only combine keys
+      # declared at the same depth, before key coercion discards unknown keys.
+      def collect_keys(type, levels, depth, root)
+        register_alternative(root) if type.is_a?(TypesMerger::Alternatives)
+        if type.is_a?(::Dry::Types::Composition)
+          collect_keys(type.left, levels, depth, root)
+          collect_keys(type.right, levels, depth, root)
+        elsif type.respond_to?(:name_key_map)
+          keys = levels[depth]
+          type.name_key_map.each { |name, key| keys[name] << key.type }
+        elsif type.respond_to?(:type)
+          collect_keys(type.type, levels, depth, root)
+        elsif type.respond_to?(:member)
+          collect_keys(type.member, levels, depth + 1, root)
+        end
+      end
+
+      def register_alternative(root)
+        @schema_alternatives ||= {}
+        @schema_alternatives[root] = true
       end
 
       # @api private

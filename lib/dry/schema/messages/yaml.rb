@@ -13,12 +13,7 @@ module Dry
       # @api public
       class YAML < Abstract
         LOCALE_TOKEN = "%<locale>s"
-        TOKEN_REGEXP = /%{(\w*)}/
-        EMPTY_CONTEXT = ::Object.new.tap { |ctx|
-          def ctx.context
-            binding
-          end
-        }.freeze.context
+        TOKEN_REGEXP = /%{(\w+)}/
 
         include ::Dry::Equalizer(:data)
 
@@ -88,16 +83,16 @@ module Dry
           @t = proc { |key, locale: default_locale| get("%<locale>s.#{key}", locale: locale) }
         end
 
-        # Get an array of looked up paths
+        # Expand the locale before inserting literal rule names and paths.
         #
-        # @param [Symbol] predicate
-        # @param [Hash] options
-        #
-        # @return [String]
-        #
-        # @api public
-        def looked_up_paths(predicate, options)
-          super.map { |path| path % {locale: options[:locale] || default_locale} }
+        # @api private
+        def lookup_root(options)
+          evaluated_key(root, options)
+        end
+
+        # @api private
+        def lookup_key?(key, options)
+          key.include?(LOCALE_TOKEN) ? data.key?(key) : key?(key, options)
         end
 
         # Get a message for the given key and its options
@@ -109,7 +104,7 @@ module Dry
         #
         # @api public
         def get(key, options = EMPTY_HASH)
-          data[evaluated_key(key, options)]
+          data.fetch(key) { data[evaluated_key(key, options)] }
         end
 
         # Check if given key is defined
@@ -118,7 +113,7 @@ module Dry
         #
         # @api public
         def key?(key, options = EMPTY_HASH)
-          data.key?(evaluated_key(key, options))
+          data.key?(key) || (key.include?(LOCALE_TOKEN) && data.key?(evaluated_key(key, options)))
         end
 
         # Merge messages from an additional path
@@ -150,36 +145,21 @@ module Dry
 
         # @api private
         def interpolatable_data(key, options, **data)
-          tokens = evaluation_context(key, options).fetch(:tokens)
-          data.select { |k,| tokens.include?(k) }
+          tokens = cache.fetch_or_store(get(key, options).fetch(:text)) do |text|
+            text.scan(TOKEN_REGEXP).flatten(1).map(&:to_sym).uniq
+          end
+          data.slice(*tokens)
         end
 
         # @api private
         def interpolate(key, options, **data)
-          evaluator = evaluation_context(key, options).fetch(:evaluator)
-          data.empty? ? evaluator.() : evaluator.(**data)
+          text = get(key, options).fetch(:text)
+          text.gsub(TOKEN_REGEXP) do
+            data.fetch(Regexp.last_match(1).to_sym) { |token| raise ArgumentError, "missing keyword: #{token.inspect}" }
+          end
         end
 
         private
-
-        # @api private
-        def evaluation_context(key, options)
-          cache.fetch_or_store(get(key, options).fetch(:text)) do |input|
-            tokens = input.scan(TOKEN_REGEXP).flatten(1).to_set(&:to_sym)
-            text = input.gsub("%", "#")
-
-            # rubocop:disable Security/Eval
-            evaluator = eval(<<~RUBY, EMPTY_CONTEXT, __FILE__, __LINE__ + 1)
-              -> (#{tokens.map { |token| "#{token}:" }.join(", ")}) { "#{text}" }  # -> (a:, b:) { "Translation #\{a} #\{b}" }
-            RUBY
-            # rubocop:enable Security/Eval
-
-            {
-              tokens: tokens,
-              evaluator: evaluator
-            }
-          end
-        end
 
         # @api private
         def cache
@@ -201,7 +181,7 @@ module Dry
         def evaluated_key(key, options)
           return key unless key.include?(LOCALE_TOKEN)
 
-          key % {locale: options[:locale] || default_locale}
+          key.gsub(/%%|%<locale>s/) { |token| token == LOCALE_TOKEN ? options[:locale] || default_locale : "%" }
         end
       end
     end
