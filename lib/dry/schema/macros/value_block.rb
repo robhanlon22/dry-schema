@@ -17,6 +17,8 @@ module Dry
 
         def evaluate(&)
           rule = instance_exec(&)
+          return rule if explicit_scalar?
+
           inferred = inferred_type(rule)
           type(inferred) if inferred
           rule
@@ -28,8 +30,19 @@ module Dry
           scoped_value(schema_dsl.types.fetch(name), chain: false)
         end
 
-        def explicit_scalar?(type)
-          custom_type? && !type.respond_to?(:of) && !type.respond_to?(:schema)
+        # A processor returned by an array member block needs the same hash
+        # check and key coercion as a processor passed directly to each.
+        def expand_schemas(rule)
+          case rule
+          when Processor then hash(rule)
+          when ::Dry::Logic::Operations::Binary
+            rule.new(rule.rules.map { |operand| expand_schemas(operand) })
+          else rule
+          end
+        end
+
+        def explicit_scalar?
+          custom_type? && !primitive_inferrer[schema_dsl.types.fetch(name)].intersect?([::Array, ::Hash])
         end
 
         def inferred_type(rule)
@@ -40,10 +53,6 @@ module Dry
             left = inferred_type(rule.left)
             right = inferred_type(rule.right)
             return left || right unless left && right
-            return left if left == right
-
-            original = schema_dsl.types.fetch(name)
-            return original if explicit_scalar?(original)
 
             schema_dsl.compose_types(rule, left, right)
           end

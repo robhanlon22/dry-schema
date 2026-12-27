@@ -214,6 +214,46 @@ RSpec.describe "Params / Macros / array" do
     expect(result.to_h).to eq(values: %w[abc 23])
   end
 
+  it "keeps an explicit constructor when a member block repeats its scalar type" do
+    lowercase = Types::String.constructor(&:downcase)
+    schema = Dry::Schema.Params do
+      required(:values).array(lowercase) { filled(:string) }
+      required(:other).array(lowercase) { value(:string, size?: 1) | value(:string, size?: 2) }
+    end
+
+    expect(schema.(values: ["ABC"], other: %w[A BC]).to_h).to eq(values: ["abc"], other: %w[a bc])
+    expect(schema.(values: [""], other: ["ABC"]).errors.to_h.keys).to contain_exactly(:values, :other)
+  end
+
+  it "uses schemas returned directly by an each block to coerce nested keys and values" do
+    number = Dry::Schema.Params { required(:id).filled(:integer) }
+    text = Dry::Schema.Params { required(:label).filled(:string) }
+    schema = Dry::Schema.Params do
+      config.validate_keys = true
+      required(:rows).value(:array).each { number | text }
+      required(:others).array { number }
+    end
+
+    result = schema.("rows" => [{"label" => "abc"}, {"id" => "2"}], "others" => [{"id" => "3"}])
+
+    expect(result).to be_success
+    expect(result.to_h).to eq(rows: [{label: "abc"}, {id: 2}], others: [{id: 3}])
+  end
+
+  it "guards a direct schema in a block without rejecting other allowed member types" do
+    number = Dry::Schema.Params { required(:id).filled(:integer) }
+    text = Dry::Schema.Params { required(:label).filled(:string) }
+    schema = Dry::Schema.Params do
+      required(:rows).array { number | text }
+      required(:other).array { number | nil? }
+    end
+
+    result = schema.(rows: [5], other: [nil, {"id" => "3"}])
+
+    expect(result.errors.to_h).to eq(rows: {0 => ["must be a hash"]})
+    expect(result[:other]).to eq([nil, {id: 3}])
+  end
+
   it "reports a shape error when a scalar member is passed to a nested schema or each" do
     item = Dry::Schema.Params { required(:id).filled(:integer) }
     schema = Dry::Schema.Params do
@@ -259,6 +299,51 @@ RSpec.describe "Params / Macros / array" do
     expect(result.to_h).to eq(rows: [{id: 3}, []], maybe_rows: nil)
     expect(result.errors.to_h).to eq(rows: {1 => ["must be a hash"]})
     expect(schema.(rows: [], maybe_rows: [{"id" => "4"}])[:maybe_rows]).to eq([{id: 4}])
+  end
+
+  it "checks string keys and values under a nullable array of external schemas" do
+    item = Dry::Schema.Params { required(:name).filled(:string) }
+    schema = Dry::Schema.Params do
+      config.validate_keys = true
+      required(:users).maybe(:array).each(item)
+    end
+
+    expect(schema.("users" => [{"name" => "Ada"}])).to be_success
+    expect(schema.("users" => [{"name" => 1}]).errors.to_h).to eq(users: {0 => {name: ["must be a string"]}})
+    expect(schema.("users" => nil)).to be_success
+  end
+
+  it "keeps the nested keys of either schema declared in an each block" do
+    photo = Dry::Schema.JSON do
+      required(:type).value(eql?: "photo")
+      required(:attributes).hash { required(:url).filled(:string) }
+    end
+    text = Dry::Schema.JSON do
+      required(:type).value(eql?: "text")
+      required(:attributes).hash { required(:body).filled(:string) }
+    end
+    schema = Dry::Schema.JSON do
+      config.validate_keys = true
+      optional(:features).value(:array).each { schema(photo) | schema(text) }
+    end
+
+    features = [{type: "photo", attributes: {url: "file.jpg"}}, {type: "text", attributes: {body: "abc"}}]
+    result = schema.(features: features)
+    expect(result).to be_success
+    expect(result[:features]).to eq(features)
+  end
+
+  it "coerces string keys in a nested array when each receives a schema disjunction" do
+    option = Dry::Schema.Params { required(:id).filled(:integer) }
+    scale = Dry::Schema.Params { required(:options).value(:array).each(:hash, option) }
+    question = Dry::Schema.Params { required(:text).filled(:string) }
+    schema = Dry::Schema.Params do
+      required(:fields).value(:array).each(:hash, scale | question)
+    end
+
+    result = schema.("fields" => [{"options" => [{"id" => "1"}]}, {"text" => "word"}])
+    expect(result).to be_success
+    expect(result[:fields]).to eq([{options: [{id: 1}]}, {text: "word"}])
   end
 
   it "preserves the order of nullable types with array constructors" do
